@@ -53,6 +53,7 @@ def parse_args(*, version: str | None = None) -> argparse.Namespace:
     parser.add_argument("--version", action="version", version=f"%(prog)s {version or '(source checkout)'}")
     parser.add_argument(
         "item",
+        nargs="?",
         help="nb.no reader URL, NB API URL, URN, or 32-character item ID.",
     )
     parser.add_argument(
@@ -60,6 +61,12 @@ def parse_args(*, version: str | None = None) -> argparse.Namespace:
         metavar="PAGES",
         nargs="?",
         help="Zero-based reader page, range, or list, such as 0,5-7.",
+    )
+    parser.add_argument(
+        "--batch-file",
+        type=Path,
+        metavar="FILE",
+        help="Process one NB link, URN, or item ID per line. Blank lines and comments are ignored.",
     )
     page_selection = parser.add_argument_group("Page selection")
     page_selection.add_argument(
@@ -215,6 +222,13 @@ def parse_args(*, version: str | None = None) -> argparse.Namespace:
     args = parser.parse_intermixed_args()
     if args.with_ocr and args.output_format != "pdf":
         parser.error("--with-ocr requires PDF output")
+    if args.batch_file is not None:
+        if args.item is not None:
+            parser.error("--batch-file cannot be combined with a positional item or page selection")
+        if args.output is not None or args.image_dir is not None:
+            parser.error("--batch-file cannot be combined with --output or --image-dir")
+    elif args.item is None:
+        parser.error("specify an item or --batch-file FILE")
     if args.reader_pages is not None:
         if args.pages is not None:
             parser.error("give reader pages as a positional argument or with --pages")
@@ -248,6 +262,8 @@ def build_progress_callback(args: argparse.Namespace):
 
 
 def format_progress_event(event: str, payload: dict[str, object]) -> str | None:
+    if event == "batch_item_start":
+        return f"Batch item {payload.get('current')}/{payload.get('total')} (line {payload.get('line')})"
     if event == "ocr_page_start":
         return f"[{payload.get('current')}/{payload.get('total')}] Fetching NB OCR for reader page {payload.get('reader_page')}"
     if event == "download_start":
@@ -391,9 +407,54 @@ def main(*, version: str | None = None) -> int:
             version = distribution_version("nb-dl")
         except PackageNotFoundError:
             pass
-    access: dict[str, object] = {}
     try:
         args = parse_args(version=version)
+        if args.batch_file is not None:
+            return run_batch(args)
+        return run_item(args)
+    except KeyboardInterrupt:
+        print("\nDownload cancelled.", file=sys.stderr)
+        return 130
+
+
+def run_batch(args: argparse.Namespace) -> int:
+    try:
+        lines = args.batch_file.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError) as error:
+        print(f"Could not read batch file: {error}", file=sys.stderr)
+        return 6
+
+    entries = [(number, value) for number, line in enumerate(lines, 1)
+               if (value := line.strip()) and not value.startswith("#")]
+    if not entries:
+        print("No items found in the batch file.", file=sys.stderr)
+        return 6
+
+    progress = build_progress_callback(args)
+    succeeded: list[str] = []
+    failed: list[str] = []
+    for index, (number, item) in enumerate(entries, 1):
+        if progress:
+            progress("batch_item_start", {"current": index, "total": len(entries), "line": number})
+        item_args = argparse.Namespace(**vars(args))
+        item_args.item = item
+        status = run_item(item_args)
+        if status == 0:
+            succeeded.append(str(number))
+        else:
+            failed.append(str(number))
+
+    print(f"Batch complete: {len(succeeded)} succeeded, {len(failed)} failed.")
+    for label, numbers in (("Succeeded", succeeded), ("Failed", failed)):
+        if numbers:
+            lines_label = "line" if len(numbers) == 1 else "lines"
+            print(f"{label} on {lines_label} {', '.join(numbers)}.")
+    return 6 if failed else 0
+
+
+def run_item(args: argparse.Namespace) -> int:
+    access: dict[str, object] = {}
+    try:
         request = build_request(args)
         nb_ocr = request.output_format == "nb-ocr"
         if args.list_pages:
@@ -491,9 +552,6 @@ def main(*, version: str | None = None) -> int:
         if args.with_ocr:
             write_ocr_sidecar(result.plan, progress)
         return 0
-    except KeyboardInterrupt:
-        print("\nDownload cancelled.", file=sys.stderr)
-        return 130
     except urllib.error.HTTPError as error:
         error.close()
         if error.code == 404:

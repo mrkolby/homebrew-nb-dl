@@ -37,6 +37,7 @@ Homebrew installerer Python som avhengighet.
 
 ```text
 nb-dl [VALG] LENKE_ELLER_ID [SIDER]
+nb-dl [VALG] --batch-file FIL
 ```
 
 ```sh
@@ -74,6 +75,26 @@ søket eller sidetallet i lenken. Ved null OCR-treff avslutter `nb-dl` uten
 å laste ned sider. Søk kan mangle treff hvis siden mangler OCR eller teksten
 er feiltolket. `nb-dl` varsler når NB når grensen på 1 000 tekstfragmenter,
 eller når et treff ikke kan kobles til et nedlastbart bilde.
+
+### Last ned fra en liste
+
+Legg én NB-lenke, URN eller dokument-ID per linje i en UTF-8-fil.
+Tomme linjer og linjer som begynner med `#` hoppes over. Skriv lenkene
+direkte i filen uten skallanførselstegn.
+
+```sh
+nb-dl --batch-file lenker.txt --dry-run
+nb-dl --batch-file lenker.txt
+```
+
+Lenkene behandles i filrekkefølge. Et sidevalg i en lenke gjelder for
+den lenken, og `--pages` kan angi samme sidevalg for alle. Utdata får
+vanlige filnavn i arbeidsmappen. Et eksplisitt `--output` eller
+`--image-dir` kan brukes ved enkeltkjøringer.
+
+Hvis én lenke feiler, går kommandoen videre til neste. Sammendraget viser
+linjenumrene som lyktes eller feilet. Statuskoden er 6 hvis en eller flere
+oppføringer feilet. Ctrl-C stopper hele listen.
 
 ### Last ned innhold med tilgangskrav
 
@@ -191,6 +212,7 @@ kan du kjøre `tail -f ~/Library/Logs/nb-dl/nb-dl.jsonl`.
 | `--nb-cookie COOKIE` | Bruk en oppgitt cookie. Den skjulte prompten eller `NB_COOKIE` unngår å legge verdien i kommandolinjen. |
 | `--progress MODUS` | `auto` (standard) og `plain` viser tekst på standardfeil. `json` skriver fremdrift som JSONL. `none` slår av fremdrift. Sammendrag og feilmeldinger vises separat. |
 | `-q`, `--quiet` | Skjul fremdrift. Sluttsammendrag og feil vises fortsatt. |
+| `--batch-file FIL` | Behandle én NB-lenke, URN eller dokument-ID per linje. |
 | `-h`, `--help` | Vis syntaks, valg og eksempler. |
 | `--version` | Vis installert versjon. |
 
