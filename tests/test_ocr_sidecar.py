@@ -51,7 +51,7 @@ class OcrSidecarTests(unittest.TestCase):
             self.assertTrue(target.is_file())
             self.assertFalse((root / "test-ocr.txt").exists())
             self.assertIn("no ALTO link", stderr)
-            self.assertIn("PDF was saved", stderr)
+            self.assertIn("PDF is available", stderr)
 
     def test_dry_run_does_not_fetch_images_or_ocr(self):
         with tempfile.TemporaryDirectory() as directory:

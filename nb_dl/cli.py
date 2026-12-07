@@ -398,8 +398,11 @@ def report_ocr_result(result: DownloadResult) -> None:
 def write_ocr_sidecar(plan: DownloadPlan, progress: ProgressCallback | None) -> None:
     try:
         result = download_from_plan(ocr_sidecar_plan(plan), progress=progress)
+    except OutputExists as error:
+        print(f"Skipped existing output: {error}")
+        return
     except (OSError, RuntimeError, ValueError, http.client.HTTPException) as error:
-        print(f"PDF was saved. Could not write the NB OCR sidecar: {error}", file=sys.stderr)
+        print(f"PDF is available. Could not write the NB OCR sidecar: {error}", file=sys.stderr)
         return
     report_ocr_result(result)
 
@@ -515,7 +518,13 @@ def run_item(args: argparse.Namespace) -> int:
             )
 
         progress = build_progress_callback(args)
-        result = download_with_cookie_prompt(plan, progress=progress)
+        try:
+            result = download_with_cookie_prompt(plan, progress=progress)
+        except OutputExists as error:
+            print(f"Skipped existing output: {error}")
+            if args.with_ocr:
+                write_ocr_sidecar(plan, progress)
+            return 0
         if not nb_ocr:
             for page in describe_selected_pages(plan.selected_pages):
                 print(f"Processed page {page['manifest_page']}: {page['label']}")
