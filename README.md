@@ -96,6 +96,26 @@ Hvis én lenke feiler, går kommandoen videre til neste. Sammendraget viser
 linjenumrene som lyktes eller feilet. Statuskoden er 6 hvis en eller flere
 oppføringer feilet. Ctrl-C stopper hele listen.
 
+### Last ned PDF og OCR fra en liste
+
+Lagre disse to linjene i `lenker.txt`. Hver lenke velger én leserside.
+
+```text
+https://www.nb.no/items/0ae0ff20467bfdc47f51010bcb9dc8fe?page=7
+https://www.nb.no/items/0000004ee44611385504a9d4f0639552?page=0
+```
+
+Kjør kommandoen fra mappen der du vil lagre filene.
+
+```sh
+nb-dl --batch-file lenker.txt --with-ocr --no-overwrites
+```
+
+Du får en PDF per lenke og en `-ocr.txt`-fil der NB tilbyr sidetekst.
+Kjører du samme kommando på nytt, hoppes eksisterende filer over.
+Hvis PDF-en allerede finnes og OCR-filen mangler, kan `nb-dl` fortsatt
+hente OCR-teksten.
+
 ### Last ned innhold med tilgangskrav
 
 Hvis en bilde- eller flisforespørsel til NB avvises med HTTP 401 eller 403,
