@@ -1,8 +1,9 @@
 # nb-dl
 
 Last ned skannede sider fra Nettbiblioteket som PDF, JPEG-bilder, CBZ eller
-OCR-behandlet Markdown. Med standardinnstillingene lagres PDF-en i mappen du
-står i når du kjører kommandoen.
+OCR-behandlet Markdown. Du kan også eksportere NBs egen OCR-tekst der den er
+tilgjengelig. Med standardinnstillingene lagres PDF-en i mappen du står i når
+du kjører kommandoen.
 
 ## Installering
 
@@ -77,6 +78,28 @@ miljøvariabelen `NB_COOKIE`. Nettleserøkten må ha tilgang til dokumentet.
 Hvis bare høyoppløste fliser er utilgjengelige, kan PDF-en bruke de
 tilgjengelige helsidebildene.
 
+### Eksporter NBs egen OCR-tekst
+
+```sh
+nb-dl 'https://www.nb.no/items/0ae0ff20467bfdc47f51010bcb9dc8fe' 7-8 \
+  --output-format nb-ocr -o peer-gynt.txt
+```
+
+`nb-ocr` henter ALTO-tekst fra lenkene NB oppgir i dokumentets manifest og
+lagrer én UTF-8-fil med en overskrift per leserside. Sidevalg og
+`searchText` fungerer på samme måte som for PDF. Kommandoen trenger
+verken sidebilder eller Tesseract. Bruk `--dry-run` for å se hvilke
+sider som er valgt og hvor mange som har en ALTO-lenke.
+
+Hvis en valgt side mangler brukbar OCR, oppgir `nb-dl` sidetallet og årsaken.
+Den lagrer sidene som har tekst. Hvis ingen valgte sider har tilgjengelig
+tekst, oppretter den ingen fil og avslutter med statuskode 6. Eksporten
+bruker ALTO-lenkene som er tilgjengelige uten innlogging. Med
+`--output-format markdown` kan du i stedet kjøre Tesseract lokalt på
+sidebilder du har tilgang til.
+
+[NBs veiledning om digital tekst](https://www.nb.no/tilgang/digital-tekst/)
+
 ### Filer, avbrudd og logg
 
 Standardfilnavnet inneholder dokumenttittel, ID og valgte lesersider. Bruk
@@ -114,7 +137,7 @@ kan du kjøre `tail -f ~/Library/Logs/nb-dl/nb-dl.jsonl`.
 | Valg | Virkning |
 | --- | --- |
 | `-o STI`, `--output STI` | Velg utdatafil. Bruk en mappe med `--output-format images`. |
-| `--output-format FORMAT` | `pdf` (standard), `images` (JPEG-filer), `cbz` eller `markdown`. |
+| `--output-format FORMAT` | `pdf` (standard), `images` (JPEG-filer), `cbz`, `markdown` (lokal OCR) eller `nb-ocr` (NBs OCR som tekst). |
 | `--quality NIVÅ` | `highest` (standard), `balanced` eller `fast`. Påvirker hvilke bildestørrelser NB blir bedt om. |
 | `--pdf-dpi DPI` | Fallback for fysisk sidestørrelse i PDF når manifestet mangler måledata. Standard er 300. |
 | `--ocr-lang SPRÅK` | OCR-språk for Markdown, som `nor` (standard) eller `nor+eng`. Markdown krever Tesseract og valgte språkdata. |
@@ -162,54 +185,60 @@ kan du kjøre `tail -f ~/Library/Logs/nb-dl/nb-dl.jsonl`.
 - **Kan ikke skrive filen.** Sjekk mappen du står i og eventuelle stier du ga
   til `--output` og `--log-file`.
 
-## Vedlikehold av Homebrew-tapen
+## Utvikling
 
-Kjør kommandoene i denne delen fra kildekatalogen `nbno-skills`.
-
-### Test lokalt før publisering
+Dette repoet inneholder kildekoden, Homebrew-formelen, testene og
+utgivelsesskriptet. Kjør kommandoene fra roten av dette repoet med Python
+3.11 eller nyere.
 
 ```sh
-versjon=0.3.6
+git clone https://github.com/mrkolby/homebrew-nb-dl.git
+cd homebrew-nb-dl
+python3 -m nb_dl --help
+python3 -m unittest discover -s tests
+```
+
+### Test Homebrew-formelen lokalt
+
+Generer en lokal testtap. Hvis en annen utgave av formelen allerede er
+installert, bruk en separat testmaskin eller avinstaller den først.
+
+```sh
 tap_dir=$(mktemp -d /tmp/nb-dl-tap.XXXXXX)
-python3 homebrew-tap/prepare.py "$tap_dir" "$versjon" --local
+python3 scripts/prepare_release.py --local "$tap_dir"
 git -C "$tap_dir" init -q
-git -C "$tap_dir" add Formula README.md LICENSE
+git -C "$tap_dir" add Formula
 git -C "$tap_dir" -c user.name='Local test' -c user.email='local@example.invalid' \
   commit -qm 'Test nb-dl locally'
 brew tap nb-dl-local/nb-dl "$tap_dir"
 brew trust --formula nb-dl-local/nb-dl/nb-dl
 brew install nb-dl-local/nb-dl/nb-dl
 brew test nb-dl-local/nb-dl/nb-dl
-nb-dl --version
 ```
 
-Behold `$tap_dir` så lenge du vil kunne installere fra den lokale tapen.
-Når testen er ferdig kan du avinstallere testpakken med
-`brew uninstall nb-dl-local/nb-dl/nb-dl` og fjerne tapen med
+Behold `$tap_dir` så lenge du vil kunne installere fra testtapen.
+Etter testen kan du kjøre `brew uninstall nb-dl-local/nb-dl/nb-dl` og
 `brew untap nb-dl-local/nb-dl`.
 
-Kjør regresjonstestene med
-`PYTHONPATH=plugins/nb-archive-downloader/src python3 -m unittest discover -s homebrew-tap/tests`.
+### Publiser en ny versjon
 
-### Klargjør en GitHub-utgivelse
-
-Klon `mrkolby/homebrew-nb-dl` ved siden av `nbno-skills` og velg et ledig
-versjonsnummer. Skriptet klargjør formelen, dokumentasjonen, Python-modulene
-og kildearkivet. Formelen peker på arkivet i GitHub-utgivelsen og verifiserer
-SHA-256.
+Oppdater `version` i `pyproject.toml`, kjør testene og generer formelen og
+kildearkivet. Arkivet ligger under `dist/`. Formelen installerer fra
+GitHub-utgivelsen og kontrollerer SHA-256.
 
 ```sh
-versjon=0.3.6
-python3 homebrew-tap/prepare.py ../homebrew-nb-dl \
-  https://github.com/mrkolby/homebrew-nb-dl.git "$versjon"
-git -C ../homebrew-nb-dl add Formula/nb-dl.rb README.md LICENSE nb_archive_downloader
-git -C ../homebrew-nb-dl commit -m "Release nb-dl $versjon"
-git -C ../homebrew-nb-dl tag "v$versjon"
-git -C ../homebrew-nb-dl push origin HEAD "v$versjon"
-gh release create "v$versjon" "../homebrew-nb-dl/nb-dl-$versjon.tar.gz" \
+python3 -m unittest discover -s tests
+python3 scripts/prepare_release.py
+versjon=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+git add Formula README.md LICENSE pyproject.toml nb_dl scripts tests
+git commit -m "Release nb-dl $versjon"
+git tag "v$versjon"
+git push origin "v$versjon"
+gh release create "v$versjon" "dist/nb-dl-$versjon.tar.gz" \
   --repo mrkolby/homebrew-nb-dl --verify-tag --generate-notes
+git push origin main
 ```
 
-La gamle tagger og utgivelsesarkiver ligge når du publiserer en ny versjon.
+Behold gamle tagger og utgivelsesarkiver ved nye utgivelser.
 
 - [Homebrews veiledning om egne taps](https://docs.brew.sh/How-to-Create-and-Maintain-a-Tap)

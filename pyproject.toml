@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nb-dl"
+version = "0.4.0"
+description = "Download scanned pages and OCR text from the National Library of Norway."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = []
+
+[project.scripts]
+nb-dl = "nb_dl.cli:main"
+
+[project.urls]
+Repository = "https://github.com/mrkolby/homebrew-nb-dl"
+Issues = "https://github.com/mrkolby/homebrew-nb-dl/issues"
+
+[tool.setuptools]
+packages = ["nb_dl"]

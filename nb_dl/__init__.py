@@ -1,4 +1,4 @@
-"""Shared core, CLI, and MCP helpers for the nb archive downloader plugin."""
+"""Download scanned pages and OCR text from the National Library of Norway."""
 
 from .core import (
     DEFAULT_DPI,

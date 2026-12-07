@@ -1,4 +1,4 @@
-"""CLI entrypoint for the nb archive downloader."""
+"""Command-line interface for nb-dl."""
 
 from __future__ import annotations
 
@@ -16,9 +16,7 @@ from importlib.metadata import PackageNotFoundError, version as distribution_ver
 from pathlib import Path
 
 from .core import (
-    DEFAULT_CACHE_DIR,
     DEFAULT_DPI,
-    DEFAULT_DOWNLOADS_DIR,
     DEFAULT_OCR_LANG,
     DEFAULT_RETRIES,
     DEFAULT_TIMEOUT,
@@ -35,14 +33,11 @@ from .core import (
 )
 
 
-def parse_args(*, nb_dl: bool = False, version: str | None = None) -> argparse.Namespace:
-    cache_dir = None if nb_dl else DEFAULT_CACHE_DIR
-    downloads_dir = None if nb_dl else DEFAULT_DOWNLOADS_DIR
+def parse_args(*, version: str | None = None) -> argparse.Namespace:
     state_dir = Path.home() / ("Library/Logs" if sys.platform == "darwin" else ".local/state")
-    log_file = state_dir / "nb-dl" / "nb-dl.jsonl" if nb_dl else None
-    log_default = log_file or DEFAULT_DOWNLOADS_DIR / "logs" / "<item-id>.jsonl"
+    log_file = state_dir / "nb-dl" / "nb-dl.jsonl"
     parser = argparse.ArgumentParser(
-        prog="nb-dl" if nb_dl else None,
+        prog="nb-dl",
         description="Download scanned pages from nb.no. The default output is PDF in the current directory.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
@@ -53,10 +48,9 @@ def parse_args(*, nb_dl: bool = False, version: str | None = None) -> argparse.N
             "  nb-dl 'https://www.nb.no/items/ITEM_ID' 5-7\n"
             "  nb-dl 'https://www.nb.no/items/ITEM_ID?searchText=Fauske' --dry-run\n"
             "  nb-dl 'https://www.nb.no/items/ITEM_ID' --list-pages"
-        ) if nb_dl else None,
+        ),
     )
-    if nb_dl:
-        parser.add_argument("--version", action="version", version=f"%(prog)s {version or '(source checkout)'}")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {version or '(source checkout)'}")
     parser.add_argument(
         "item",
         help="nb.no reader URL, NB API URL, URN, or 32-character item ID.",
@@ -102,9 +96,9 @@ def parse_args(*, nb_dl: bool = False, version: str | None = None) -> argparse.N
     )
     output.add_argument(
         "--output-format",
-        choices=("pdf", "images", "cbz", "markdown"),
+        choices=("pdf", "images", "cbz", "markdown", "nb-ocr"),
         default="pdf",
-        help="Output format. Default: pdf",
+        help="Output format. nb-ocr exports NB's own page text as UTF-8. Default: pdf.",
     )
     output.add_argument(
         "--quality",
@@ -153,8 +147,7 @@ def parse_args(*, nb_dl: bool = False, version: str | None = None) -> argparse.N
     storage.add_argument(
         "--cache-dir",
         type=Path,
-        default=cache_dir,
-        help=f"Persistent cache root for page images and IIIF tiles. Default: {cache_dir or 'disabled'}",
+        help="Persistent cache root for page images and IIIF tiles. Default: disabled.",
     )
     storage.add_argument(
         "--no-cache",
@@ -165,13 +158,12 @@ def parse_args(*, nb_dl: bool = False, version: str | None = None) -> argparse.N
         "--log-file",
         type=Path,
         default=log_file,
-        help=f"JSONL log path. Default: {log_default}",
+        help=f"JSONL log path. Default: {log_file}",
     )
     storage.add_argument(
         "--downloads-dir",
         type=Path,
-        default=downloads_dir,
-        help=f"Directory that receives a copy of generated outputs. Default: {downloads_dir or 'disabled'}",
+        help="Directory that receives a copy of generated outputs. Default: disabled.",
     )
     storage.add_argument(
         "--no-downloads-copy",
@@ -249,6 +241,8 @@ def build_progress_callback(args: argparse.Namespace):
 
 
 def format_progress_event(event: str, payload: dict[str, object]) -> str | None:
+    if event == "ocr_page_start":
+        return f"[{payload.get('current')}/{payload.get('total')}] Fetching NB OCR for reader page {payload.get('reader_page')}"
     if event == "download_start":
         return f"Starting download: {payload.get('title')} ({payload.get('total_pages')} page(s))"
     if event == "page_start":
@@ -360,22 +354,21 @@ def download_with_cookie_prompt(plan: DownloadPlan, progress: ProgressCallback |
         return download_from_plan(retry_plan, progress=progress)
 
 
-def nb_dl_main(*, version: str | None = None) -> int:
+def main(*, version: str | None = None) -> int:
     if version is None:
         try:
-            version = distribution_version("nb-archive-downloader")
+            version = distribution_version("nb-dl")
         except PackageNotFoundError:
             pass
-    return main(nb_dl=True, version=version)
-
-
-def main(*, nb_dl: bool = False, version: str | None = None) -> int:
     access: dict[str, object] = {}
     try:
-        args = parse_args(nb_dl=nb_dl, version=version)
+        args = parse_args(version=version)
         request = build_request(args)
+        nb_ocr = request.output_format == "nb-ocr"
         if args.list_pages:
-            item = resolve_item(request.item, timeout=request.timeout, quality=request.quality)
+            item = resolve_item(
+                request.item, timeout=request.timeout, quality=request.quality, include_text_only=nb_ocr,
+            )
             print(f"Item: {item.title}")
             print(f"ID: {item.item_id}")
             print(f"Downloadable pages: {len(item.pages)}")
@@ -384,7 +377,7 @@ def main(*, nb_dl: bool = False, version: str | None = None) -> int:
                 print(f"{page['reader_page']}\t{page['manifest_page']}\t{page['label']}")
             return 0
 
-        plan = build_download_plan(request, match_search_text=nb_dl and args.start_page is None)
+        plan = build_download_plan(request, match_search_text=args.start_page is None)
         access = plan.resolved.access
         for note in plan.search_notes:
             print(note, file=sys.stderr)
@@ -399,7 +392,10 @@ def main(*, nb_dl: bool = False, version: str | None = None) -> int:
             print(f"Selected manifest pages: {len(plan.selected_pages)}")
             print(f"Output format: {plan.request.output_format}")
             print(f"Output target: {plan.output_target}")
-            if plan.request.use_cache and plan.request.cache_dir:
+            if nb_ocr:
+                advertised_pages = sum(page.alto_url is not None for page in plan.selected_pages)
+                print(f"Pages with an NB OCR link: {advertised_pages}")
+            elif plan.request.use_cache and plan.request.cache_dir:
                 print(f"Cache root: {plan.request.cache_dir / plan.resolved.item_id}")
             if plan.request.downloads_dir:
                 print(f"Downloads copy: {plan.request.downloads_dir / plan.output_target.name}")
@@ -414,16 +410,22 @@ def main(*, nb_dl: bool = False, version: str | None = None) -> int:
         if plan.resolved.access_allowed_from:
             print(f"Access allowed from: {plan.resolved.access_allowed_from}")
         print(f"Manifest pages selected: {len(plan.selected_pages)}")
-        print(
-            "Downloading images to: "
-            f"{plan.request.image_dir or (plan.output_target if plan.request.output_format == 'images' else (plan.request.cache_dir / plan.resolved.item_id / 'pages' if plan.request.use_cache and plan.request.cache_dir else '[temporary directory]'))}"
-        )
+        if not nb_ocr:
+            print(
+                "Downloading images to: "
+                f"{plan.request.image_dir or (plan.output_target if plan.request.output_format == 'images' else (plan.request.cache_dir / plan.resolved.item_id / 'pages' if plan.request.use_cache and plan.request.cache_dir else '[temporary directory]'))}"
+            )
 
         result = download_with_cookie_prompt(plan, progress=build_progress_callback(args))
-        for page in describe_selected_pages(plan.selected_pages):
-            print(f"Processed page {page['manifest_page']}: {page['label']}")
+        if not nb_ocr:
+            for page in describe_selected_pages(plan.selected_pages):
+                print(f"Processed page {page['manifest_page']}: {page['label']}")
 
-        if result.plan.request.output_format == "pdf":
+        if nb_ocr:
+            print(f"Wrote NB OCR text: {result.output_target}")
+            for page, reason in result.unavailable_ocr_pages.items():
+                print(f"Skipped NB OCR for reader page {page}: {reason}.", file=sys.stderr)
+        elif result.plan.request.output_format == "pdf":
             print(f"Wrote PDF: {result.output_target}")
         elif result.plan.request.output_format == "cbz":
             print(f"Wrote CBZ: {result.output_target}")

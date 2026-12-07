@@ -1,4 +1,4 @@
-"""Shared downloader logic used by the CLI wrapper and the MCP server."""
+"""Page selection and export for nb-dl."""
 
 from __future__ import annotations
 
@@ -12,8 +12,9 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -24,9 +25,7 @@ DEFAULT_TIMEOUT = 60
 DEFAULT_DPI = 300.0
 DEFAULT_RETRIES = 3
 DEFAULT_OCR_LANG = "nor"
-DEFAULT_DOWNLOADS_DIR = Path.home() / "Downloads" / "nbno-skills"
-DEFAULT_CACHE_DIR = DEFAULT_DOWNLOADS_DIR / ".cache"
-USER_AGENT = "nb-archive-downloader/1.1 (+https://www.nb.no/)"
+USER_AGENT = "nb-dl (+https://github.com/mrkolby/homebrew-nb-dl)"
 RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504}
 TEXT_FRAGMENT_LIMIT = 1000
 
@@ -95,6 +94,7 @@ class PageImage:
     physical_scale_inches: float | None
     tile_info: TileInfo | None = None
     page_id: str | None = None
+    alto_url: str | None = None
 
     @property
     def reader_page(self) -> int:
@@ -139,10 +139,10 @@ class DownloadRequest:
     ocr_lang: str = DEFAULT_OCR_LANG
     nb_cookie: str | None = None
     working_directory: Path | None = None
-    cache_dir: Path | None = DEFAULT_CACHE_DIR
-    use_cache: bool = True
+    cache_dir: Path | None = None
+    use_cache: bool = False
     log_file: Path | None = None
-    downloads_dir: Path | None = DEFAULT_DOWNLOADS_DIR
+    downloads_dir: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -167,9 +167,10 @@ class DownloadResult:
     reused_tiles: int
     downloaded_tiles: int
     tile_fallback_failed_pages: list[int]
+    unavailable_ocr_pages: dict[int, str] = field(default_factory=dict)
 
 
-def resolve_item(raw_item: str, timeout: int, quality: str) -> ResolvedItem:
+def resolve_item(raw_item: str, timeout: int, quality: str, *, include_text_only: bool = False) -> ResolvedItem:
     item_id = extract_item_id(raw_item)
     if not item_id:
         raise ValueError("Open an item on nb.no and copy its reader URL, or supply its URN or 32-character item ID.")
@@ -180,8 +181,10 @@ def resolve_item(raw_item: str, timeout: int, quality: str) -> ResolvedItem:
         raise RuntimeError("Item metadata does not expose a presentation manifest.")
 
     manifest = fetch_json(manifest_url, timeout=timeout)
-    pages = extract_pages(manifest, quality=quality)
+    pages = extract_pages(manifest, quality=quality, include_text_only=include_text_only)
     if not pages:
+        if include_text_only:
+            raise RuntimeError("The manifest lists no pages with an image or NB OCR.")
         raise RuntimeError("Manifest does not expose any page images.")
 
     metadata = item.get("metadata", {})
@@ -198,7 +201,10 @@ def resolve_item(raw_item: str, timeout: int, quality: str) -> ResolvedItem:
 
 
 def build_download_plan(request: DownloadRequest, *, match_search_text: bool = False) -> DownloadPlan:
-    resolved = resolve_item(request.item, timeout=request.timeout, quality=request.quality)
+    resolved = resolve_item(
+        request.item, timeout=request.timeout, quality=request.quality,
+        include_text_only=request.output_format == "nb-ocr",
+    )
     search_text = None
     search_notes: tuple[str, ...] = ()
     if match_search_text and request.pages_spec is None and request.start_page == 1 and request.end_page is None:
@@ -282,6 +288,8 @@ def download_from_plan(
     raise_on_tile_access_error: bool = False,
 ) -> DownloadResult:
     request = plan.request
+    if request.output_format == "nb-ocr":
+        return download_nb_ocr(plan, progress)
     referer = source_url_for_plan(plan)
     temp_dir: tempfile.TemporaryDirectory[str] | None = None
     image_dir = request.image_dir
@@ -293,9 +301,9 @@ def download_from_plan(
         elif cache_dir is not None:
             image_dir = cache_dir / "pages"
         elif request.keep_images:
-            image_dir = Path(tempfile.mkdtemp(prefix=f"nbno-{plan.resolved.item_id}-"))
+            image_dir = Path(tempfile.mkdtemp(prefix=f"nb-dl-{plan.resolved.item_id}-"))
         else:
-            temp_dir = tempfile.TemporaryDirectory(prefix=f"nbno-{plan.resolved.item_id}-")
+            temp_dir = tempfile.TemporaryDirectory(prefix=f"nb-dl-{plan.resolved.item_id}-")
             image_dir = Path(temp_dir.name)
     image_dir.mkdir(parents=True, exist_ok=True)
 
@@ -600,6 +608,84 @@ def cache_dir_for_plan(plan: DownloadPlan) -> Path | None:
     return plan.request.cache_dir / plan.resolved.item_id
 
 
+def download_nb_ocr(plan: DownloadPlan, progress: ProgressCallback | None) -> DownloadResult:
+    target = plan.output_target
+    log_file = log_file_for_plan(plan)
+    unavailable: dict[int, str] = {}
+    downloaded = 0
+    source = source_url_for_plan(plan)
+    append_json_log(log_file, "ocr_start", {
+        "source_url": source,
+        "selected_reader_pages": [page.reader_page for page in plan.selected_pages],
+        "output_target": str(target),
+    })
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".nb-ocr-", dir=target.parent) as staging_dir:
+        staged = Path(staging_dir) / target.name
+        with staged.open("w", encoding="utf-8") as output:
+            output.write(f"{plan.resolved.title}\nSource: {source}\n")
+            for current, page in enumerate(plan.selected_pages, 1):
+                page_info = {"current": current, "total": len(plan.selected_pages), "reader_page": page.reader_page}
+                emit_progress(progress, "ocr_page_start", page_info)
+                text, reason = fetch_page_ocr(page.alto_url, timeout=plan.request.timeout)
+                if reason is not None:
+                    unavailable[page.reader_page] = reason
+                    append_json_log(log_file, "ocr_page_unavailable", {**page_info, "reason": reason})
+                    continue
+                output.write(f"\n--- Reader page {page.reader_page} (label {page.label}) ---\n\n{text}\n")
+                downloaded += 1
+        if not downloaded:
+            reasons = "; ".join(dict.fromkeys(unavailable.values()))
+            message = f"NB OCR is unavailable for the selected pages ({reasons})."
+            append_json_log(log_file, "download_error", {"error": message})
+            raise RuntimeError(message)
+        staged.replace(target)
+    downloads_target = mirror_output_to_downloads(target, plan.request.downloads_dir)
+    append_json_log(log_file, "ocr_complete", {
+        "output_target": str(target),
+        "downloaded_pages": downloaded,
+        "unavailable_reader_pages": unavailable,
+    })
+    return DownloadResult(
+        plan=plan, output_target=target, image_dir=None, cache_dir=None, log_file=log_file,
+        downloads_target=downloads_target, reused_pages=0, downloaded_pages=downloaded,
+        reused_tiles=0, downloaded_tiles=0, tile_fallback_failed_pages=[], unavailable_ocr_pages=unavailable,
+    )
+
+
+def fetch_page_ocr(url: str | None, timeout: int) -> tuple[str, str | None]:
+    if url is None:
+        return "", "no ALTO link in the manifest"
+    request = urllib.request.Request(url, headers=request_headers(accept="application/alto+xml, application/xml"))
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            root = ET.parse(response).getroot()
+    except urllib.error.HTTPError as error:
+        error.close()
+        if error.code in {401, 403, 404, 410}:
+            return "", f"NB returned HTTP {error.code}"
+        raise RuntimeError(f"NB OCR request failed (HTTP {error.code}). Try again later.") from error
+    except ET.ParseError:
+        return "", "NB did not return valid ALTO XML"
+    if root.tag.rsplit("}", 1)[-1] != "alto":
+        return "", "NB did not return an ALTO document"
+
+    blocks: list[str] = []
+    for block in root.iterfind(".//{*}TextBlock"):
+        lines: list[str] = []
+        for line in block.iterfind("{*}TextLine"):
+            words = [word.get("CONTENT", "") for word in line.iterfind("{*}String")]
+            text = " ".join(word for word in words if word)
+            hyphen = line.find("{*}HYP")
+            if text:
+                lines.append(text + (hyphen.get("CONTENT", "") if hyphen is not None else ""))
+        if lines:
+            blocks.append("\n".join(lines))
+    if not blocks:
+        return "", "ALTO page contains no recognized text"
+    return "\n\n".join(blocks), None
+
+
 def log_file_for_plan(plan: DownloadPlan) -> Path | None:
     if plan.request.log_file is not None:
         return plan.request.log_file
@@ -771,6 +857,8 @@ def default_output_path(
         return base_dir / f"{output_name}.cbz"
     if output_format == "markdown":
         return base_dir / f"{output_name}.md"
+    if output_format == "nb-ocr":
+        return base_dir / f"{output_name}-ocr.txt"
     return base_dir / f"{output_name}-images"
 
 
@@ -817,8 +905,8 @@ def pdf_metadata_for_plan(plan: DownloadPlan) -> dict[str, str]:
     metadata = {
         "Title": plan.resolved.title,
         "Subject": f"Source: {source_url_for_plan(plan)}",
-        "Creator": "nb-archive-downloader",
-        "Producer": "nb-archive-downloader",
+        "Creator": "nb-dl",
+        "Producer": "nb-dl",
         "Keywords": "; ".join(keywords),
         "SourceURL": source_url_for_plan(plan),
         "ItemID": plan.resolved.item_id,
@@ -1048,7 +1136,7 @@ def download_page_tiles(
     )
 
 
-def extract_pages(manifest: dict[str, Any], quality: str) -> list[PageImage]:
+def extract_pages(manifest: dict[str, Any], quality: str, *, include_text_only: bool = False) -> list[PageImage]:
     sequences = manifest.get("sequences") or []
     if not sequences:
         return []
@@ -1057,14 +1145,13 @@ def extract_pages(manifest: dict[str, Any], quality: str) -> list[PageImage]:
     pages: list[PageImage] = []
     for index, canvas in enumerate(canvases, start=1):
         images = canvas.get("images") or []
-        if not images:
-            continue
-        resource = images[0].get("resource") or {}
+        resource = (images[0].get("resource") or {}) if images else {}
         service = resource.get("service") or {}
         nested_service = service.get("service") or {}
 
+        alto_url = canvas_alto_url(canvas)
         image_urls = build_candidate_urls(resource, service, quality=quality)
-        if not image_urls:
+        if not image_urls and not (include_text_only and alto_url):
             continue
 
         label = str(canvas.get("label") or index)
@@ -1093,10 +1180,32 @@ def extract_pages(manifest: dict[str, Any], quality: str) -> list[PageImage]:
                 physical_scale_inches=physical_scale,
                 tile_info=tile_info,
                 page_id=page_id,
+                alto_url=alto_url,
             )
         )
 
     return pages
+
+
+def canvas_alto_url(canvas: dict[str, Any]) -> str | None:
+    links = canvas.get("@seeAlso") or canvas.get("seeAlso")
+    for link in links if isinstance(links, list) else [links]:
+        if not isinstance(link, dict) or link.get("format") != "application/alto+xml":
+            continue
+        url = link.get("@id") or link.get("id")
+        if not isinstance(url, str):
+            continue
+        try:
+            parsed = urllib.parse.urlsplit(url)
+            if (
+                parsed.scheme == "https" and parsed.hostname == "api.nb.no"
+                and parsed.port in {None, 443} and parsed.username is None
+                and re.fullmatch(r"/catalog/v1/metadata/[^/]+/altos/[^/]+", parsed.path)
+            ):
+                return url
+        except ValueError:
+            continue
+    return None
 
 
 def build_tile_info(service: dict[str, Any], width: int | None, height: int | None) -> TileInfo | None:
