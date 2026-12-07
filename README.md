@@ -10,13 +10,27 @@ du kjører kommandoen.
 Pakken distribueres via `mrkolby/homebrew-nb-dl`, en egen Homebrew-tap
 uten oppføring i `homebrew/core`.
 
+For direkte installasjon bruker du det fulle formelnavnet.
+
 ```sh
 brew install mrkolby/nb-dl/nb-dl
-nb-dl --version
-nb-dl --help
 ```
 
-Bruk `brew upgrade mrkolby/nb-dl/nb-dl` etter at en ny versjon er publisert.
+Hvis du vil bruke kortnavnet, legg til tapen og godkjenn formelen én gang.
+
+```sh
+brew tap mrkolby/nb-dl
+brew trust --formula mrkolby/nb-dl/nb-dl
+```
+
+Deretter kan du installere med kortnavnet.
+
+```sh
+brew install nb-dl
+```
+
+Kjør `nb-dl --version` for å sjekke installasjonen og `nb-dl --help` for
+bruksvalg. Bruk `brew upgrade nb-dl` etter at en ny versjon er publisert.
 Homebrew installerer Python som avhengighet.
 
 ## Grunnleggende bruk
