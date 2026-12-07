@@ -184,6 +184,7 @@ kan du kjøre `tail -f ~/Library/Logs/nb-dl/nb-dl.jsonl`.
 | Valg | Virkning |
 | --- | --- |
 | `-o STI`, `--output STI` | Velg utdatafil. Bruk en mappe med `--output-format images`. |
+| `--no-overwrites` | Hopp over filer eller bildemapper som allerede finnes. Hopp regnes som vellykket. |
 | `--output-format FORMAT` | `pdf` (standard), `images` (JPEG-filer), `cbz`, `markdown` (lokal OCR) eller `nb-ocr` (NBs OCR som tekst). |
 | `--with-ocr` | Lagre tilgjengelig NB OCR som en egen `-ocr.txt`-fil ved siden av PDF-en. |
 | `--quality NIVÅ` | `highest` (standard), `balanced` eller `fast`. Påvirker hvilke bildestørrelser NB blir bedt om. |

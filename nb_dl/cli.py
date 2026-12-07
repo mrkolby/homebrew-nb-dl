@@ -29,6 +29,7 @@ from .core import (
     DownloadRequest,
     DownloadResult,
     ImageAccessError,
+    OutputExists,
     ProgressCallback,
 )
 
@@ -101,6 +102,7 @@ def parse_args(*, version: str | None = None) -> argparse.Namespace:
         type=Path,
         help="Output path. Defaults to the current working directory, with the filename/extension determined by --output-format.",
     )
+    output.add_argument("--no-overwrites", action="store_true", help="Skip an existing output instead of replacing it.")
     output.add_argument(
         "--output-format",
         choices=("pdf", "images", "cbz", "markdown", "nb-ocr"),
@@ -320,6 +322,7 @@ def build_request(args: argparse.Namespace) -> DownloadRequest:
     return DownloadRequest(
         item=args.item,
         output=args.output,
+        no_overwrites=args.no_overwrites,
         output_format=args.output_format,
         image_dir=args.image_dir,
         start_page=args.start_page or 1,
@@ -566,6 +569,9 @@ def run_item(args: argparse.Namespace) -> int:
         reason = error.reason if isinstance(error, urllib.error.URLError) else error
         print(f"Could not reach NB: {reason}. Check your connection and try again.", file=sys.stderr)
         return 6
+    except OutputExists as error:
+        print(f"Skipped existing output: {error}")
+        return 0
     except OSError as error:
         print(f"Local file error: {error}. Check the output and log paths.", file=sys.stderr)
         return 6

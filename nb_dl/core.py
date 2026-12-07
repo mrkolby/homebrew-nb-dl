@@ -15,6 +15,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -58,6 +59,10 @@ ProgressCallback = Callable[[str, dict[str, Any]], None]
 
 class ImageAccessError(RuntimeError):
     """An nb.no image or tile request returned HTTP 401 or 403."""
+
+
+class OutputExists(FileExistsError):
+    """The requested output was skipped because it already exists."""
 
 
 class ImageCandidateError(RuntimeError):
@@ -148,6 +153,7 @@ class DownloadRequest:
     use_cache: bool = False
     log_file: Path | None = None
     downloads_dir: Path | None = None
+    no_overwrites: bool = False
 
 
 @dataclass(frozen=True)
@@ -301,6 +307,9 @@ def download_from_plan(
     raise_on_tile_access_error: bool = False,
 ) -> DownloadResult:
     request = plan.request
+    final_path = request.image_dir if request.output_format == "images" and request.image_dir else plan.output_target
+    if request.no_overwrites and (final_path.exists() or final_path.is_symlink()):
+        raise OutputExists(final_path)
     if request.output_format == "nb-ocr":
         return download_nb_ocr(plan, progress)
     referer = source_url_for_plan(plan)
@@ -318,7 +327,9 @@ def download_from_plan(
         else:
             temp_dir = tempfile.TemporaryDirectory(prefix=f"nb-dl-{plan.resolved.item_id}-")
             image_dir = Path(temp_dir.name)
-    image_dir.mkdir(parents=True, exist_ok=True)
+    claim_image_dir = request.no_overwrites and request.output_format == "images"
+    if not claim_image_dir:
+        image_dir.mkdir(parents=True, exist_ok=True)
 
     reused_pages = 0
     downloaded_pages = 0
@@ -352,7 +363,15 @@ def download_from_plan(
             "output_target": str(plan.output_target),
         },
     )
+    created_image_dir = False
+    image_download_complete = False
     try:
+        if claim_image_dir:
+            try:
+                image_dir.mkdir(parents=True)
+            except FileExistsError as error:
+                raise OutputExists(image_dir) from error
+            created_image_dir = True
         for ordinal, page in enumerate(plan.selected_pages, start=1):
             filename = f"{page.index:04d}-{slugify(page.label) or 'page'}.jpg"
             target = image_dir / filename
@@ -487,40 +506,44 @@ def download_from_plan(
                 "output_start",
                 {"output_format": request.output_format, "output_target": str(plan.output_target)},
             )
-            write_pdf(
-                image_paths,
-                plan.selected_pages,
-                plan.output_target,
-                fallback_dpi=request.pdf_dpi,
-                tiled_pages=tiled_pages,
-                metadata=pdf_metadata_for_plan(plan),
-            )
+            with output_file_path(plan.output_target, no_overwrites=request.no_overwrites) as output_path:
+                write_pdf(
+                    image_paths,
+                    plan.selected_pages,
+                    output_path,
+                    fallback_dpi=request.pdf_dpi,
+                    tiled_pages=tiled_pages,
+                    metadata=pdf_metadata_for_plan(plan),
+                )
         elif request.output_format == "cbz":
             emit_progress(
                 progress,
                 "output_start",
                 {"output_format": request.output_format, "output_target": str(plan.output_target)},
             )
-            write_cbz(image_paths, plan.output_target)
+            with output_file_path(plan.output_target, no_overwrites=request.no_overwrites) as output_path:
+                write_cbz(image_paths, output_path)
         elif request.output_format == "markdown":
             emit_progress(
                 progress,
                 "output_start",
                 {"output_format": request.output_format, "output_target": str(plan.output_target)},
             )
-            write_markdown(
-                image_paths,
-                plan.selected_pages,
-                plan.output_target,
-                title=plan.resolved.title,
-                item_id=plan.resolved.item_id,
-                source_item=source_url_for_plan(plan),
-                manifest_url=plan.resolved.manifest_url,
-                viewability=plan.resolved.viewability,
-                access_allowed_from=plan.resolved.access_allowed_from,
-                ocr_lang=plan.request.ocr_lang,
-            )
+            with output_file_path(plan.output_target, no_overwrites=request.no_overwrites) as output_path:
+                write_markdown(
+                    image_paths,
+                    plan.selected_pages,
+                    output_path,
+                    title=plan.resolved.title,
+                    item_id=plan.resolved.item_id,
+                    source_item=source_url_for_plan(plan),
+                    manifest_url=plan.resolved.manifest_url,
+                    viewability=plan.resolved.viewability,
+                    access_allowed_from=plan.resolved.access_allowed_from,
+                    ocr_lang=plan.request.ocr_lang,
+                )
 
+        image_download_complete = True
         append_json_log(
             log_file,
             "output_written",
@@ -534,7 +557,7 @@ def download_from_plan(
             "output_written",
             {"output_format": request.output_format, "output_target": str(plan.output_target)},
         )
-        downloads_target = mirror_output_to_downloads(plan.output_target, request.downloads_dir)
+        downloads_target = mirror_output_to_downloads(final_path, request.downloads_dir, no_overwrites=request.no_overwrites)
         if downloads_target is not None:
             append_json_log(
                 log_file,
@@ -611,6 +634,8 @@ def download_from_plan(
         )
         raise
     finally:
+        if created_image_dir and not image_download_complete:
+            shutil.rmtree(image_dir)
         if temp_dir:
             temp_dir.cleanup()
 
@@ -619,6 +644,29 @@ def cache_dir_for_plan(plan: DownloadPlan) -> Path | None:
     if plan.request.cache_dir is None:
         return None
     return plan.request.cache_dir / plan.resolved.item_id
+
+
+@contextmanager
+def output_file_path(target: Path, *, no_overwrites: bool):
+    if not no_overwrites:
+        yield target
+        return
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".nb-dl-", dir=target.parent) as directory:
+        staged = Path(directory) / target.name
+        yield staged
+        publish_output_file(staged, target, no_overwrites=True)
+
+
+def publish_output_file(staged: Path, target: Path, *, no_overwrites: bool) -> None:
+    if not no_overwrites:
+        staged.replace(target)
+        return
+    try:
+        target.hardlink_to(staged)
+    except FileExistsError as error:
+        raise OutputExists(target) from error
 
 
 def download_nb_ocr(plan: DownloadPlan, progress: ProgressCallback | None) -> DownloadResult:
@@ -654,8 +702,8 @@ def download_nb_ocr(plan: DownloadPlan, progress: ProgressCallback | None) -> Do
             message = f"NB OCR is unavailable for the selected pages ({reasons})."
             append_json_log(log_file, "download_error", {"error": message})
             raise RuntimeError(message)
-        staged.replace(target)
-    downloads_target = mirror_output_to_downloads(target, plan.request.downloads_dir)
+        publish_output_file(staged, target, no_overwrites=plan.request.no_overwrites)
+    downloads_target = mirror_output_to_downloads(target, plan.request.downloads_dir, no_overwrites=plan.request.no_overwrites)
     append_json_log(log_file, "ocr_complete", {
         "output_target": str(target),
         "downloaded_pages": downloaded,
@@ -741,7 +789,9 @@ def append_json_log(log_file: Path | None, event: str, payload: dict[str, Any]) 
         fh.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
 
 
-def mirror_output_to_downloads(output_target: Path, downloads_dir: Path | None) -> Path | None:
+def mirror_output_to_downloads(
+    output_target: Path, downloads_dir: Path | None, *, no_overwrites: bool = False
+) -> Path | None:
     if downloads_dir is None:
         return None
     downloads_dir.mkdir(parents=True, exist_ok=True)
@@ -751,6 +801,16 @@ def mirror_output_to_downloads(output_target: Path, downloads_dir: Path | None) 
             return target
     except OSError:
         pass
+    if no_overwrites:
+        try:
+            if output_target.is_dir():
+                shutil.copytree(output_target, target)
+            else:
+                with output_file_path(target, no_overwrites=True) as staged:
+                    shutil.copy2(output_target, staged)
+        except FileExistsError:
+            return None
+        return target
     if output_target.is_dir():
         if target.exists() and not target.is_dir():
             target.unlink()
