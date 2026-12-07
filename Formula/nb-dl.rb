@@ -1,9 +1,9 @@
 class NbDl < Formula
   desc "Download accessible Nasjonalbiblioteket pages from nb.no"
   homepage "https://github.com/mrkolby/homebrew-nb-dl"
-  url "https://github.com/mrkolby/homebrew-nb-dl/releases/download/v0.6.0/nb-dl-0.6.0.tar.gz"
-  sha256 "c3b301323b5c4f0cab6fe8b80b32133bd6d813b6af6440678b936770aec8d033"
-  version "0.6.0"
+  url "https://github.com/mrkolby/homebrew-nb-dl/releases/download/v0.7.0/nb-dl-0.7.0.tar.gz"
+  sha256 "b7a3c1c57a57181f65a2ac96bad4226baed57ed1ec53348e814872eb0b17433a"
+  version "0.7.0"
   license "MIT"
 
   depends_on "python@3.14"
@@ -21,7 +21,7 @@ class NbDl < Formula
     (libexec/"run.py").write <<~PYTHON
       from nb_dl.cli import main
 
-      raise SystemExit(main(version="0.6.0"))
+      raise SystemExit(main(version="0.7.0"))
     PYTHON
   end
 
@@ -32,7 +32,7 @@ class NbDl < Formula
     assert_match "nb-ocr", help
     assert_match(/nb-\s*dl\.jsonl/, help)
     assert_match "Examples", help
-    assert_equal "nb-dl 0.6.0\n", shell_output("#{bin}/nb-dl --version")
+    assert_equal "nb-dl 0.7.0\n", shell_output("#{bin}/nb-dl --version")
     assert_predicate doc/"README.md", :file?
   end
 end
