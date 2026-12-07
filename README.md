@@ -1,7 +1,7 @@
 # nb-dl
 
-Last ned skannede sider fra Nettbiblioteket som PDF, JPEG-bilder, CBZ eller
-OCR-behandlet Markdown. Du kan også eksportere NBs egen OCR-tekst der den er
+Last ned skannede sider fra Nettbiblioteket til Nasjonalbiblioteket som PDF,
+JPEG-bilder, CBZ eller OCR-behandlet Markdown. Du kan også eksportere NBs egen OCR-tekst der den er
 tilgjengelig. Med standardinnstillingene lagres PDF-en i mappen du står i når
 du kjører kommandoen.
 
