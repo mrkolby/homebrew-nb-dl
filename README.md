@@ -94,6 +94,18 @@ tilgjengelige helsidebildene.
 
 ### Eksporter NBs egen OCR-tekst
 
+Bruk `--with-ocr` for å lagre PDF-en og NBs tilgjengelige OCR-tekst fra samme
+sideutvalg i én kjøring.
+
+```sh
+nb-dl 'https://www.nb.no/items/0ae0ff20467bfdc47f51010bcb9dc8fe' 7-8 \
+  --with-ocr -o peer-gynt.pdf
+```
+
+Dette gir `peer-gynt.pdf` og `peer-gynt-ocr.txt`. Hvis OCR-teksten mangler
+eller ikke kan lagres, beholder du PDF-en og får beskjed i terminalen.
+For å eksportere bare teksten bruker du `--output-format nb-ocr`.
+
 ```sh
 nb-dl 'https://www.nb.no/items/0ae0ff20467bfdc47f51010bcb9dc8fe' 7-8 \
   --output-format nb-ocr -o peer-gynt.txt
@@ -152,6 +164,7 @@ kan du kjøre `tail -f ~/Library/Logs/nb-dl/nb-dl.jsonl`.
 | --- | --- |
 | `-o STI`, `--output STI` | Velg utdatafil. Bruk en mappe med `--output-format images`. |
 | `--output-format FORMAT` | `pdf` (standard), `images` (JPEG-filer), `cbz`, `markdown` (lokal OCR) eller `nb-ocr` (NBs OCR som tekst). |
+| `--with-ocr` | Lagre tilgjengelig NB OCR som en egen `-ocr.txt`-fil ved siden av PDF-en. |
 | `--quality NIVÅ` | `highest` (standard), `balanced` eller `fast`. Påvirker hvilke bildestørrelser NB blir bedt om. |
 | `--pdf-dpi DPI` | Fallback for fysisk sidestørrelse i PDF når manifestet mangler måledata. Standard er 300. |
 | `--ocr-lang SPRÅK` | OCR-språk for Markdown, som `nor` (standard) eller `nor+eng`. Markdown krever Tesseract og valgte språkdata. |

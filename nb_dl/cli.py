@@ -101,6 +101,11 @@ def parse_args(*, version: str | None = None) -> argparse.Namespace:
         help="Output format. nb-ocr exports NB's own page text as UTF-8. Default: pdf.",
     )
     output.add_argument(
+        "--with-ocr",
+        action="store_true",
+        help="Also save available NB OCR as a text file alongside the PDF.",
+    )
+    output.add_argument(
         "--quality",
         choices=("highest", "balanced", "fast"),
         default="highest",
@@ -208,6 +213,8 @@ def parse_args(*, version: str | None = None) -> argparse.Namespace:
     )
 
     args = parser.parse_intermixed_args()
+    if args.with_ocr and args.output_format != "pdf":
+        parser.error("--with-ocr requires PDF output")
     if args.reader_pages is not None:
         if args.pages is not None:
             parser.error("give reader pages as a positional argument or with --pages")
@@ -354,6 +361,30 @@ def download_with_cookie_prompt(plan: DownloadPlan, progress: ProgressCallback |
         return download_from_plan(retry_plan, progress=progress)
 
 
+def ocr_sidecar_plan(plan: DownloadPlan) -> DownloadPlan:
+    target = plan.output_target
+    return replace(
+        plan,
+        request=replace(plan.request, output_format="nb-ocr"),
+        output_target=target.with_name(f"{target.stem}-ocr.txt"),
+    )
+
+
+def report_ocr_result(result: DownloadResult) -> None:
+    print(f"Wrote NB OCR text: {result.output_target}")
+    for page, reason in result.unavailable_ocr_pages.items():
+        print(f"Skipped NB OCR for reader page {page}: {reason}.", file=sys.stderr)
+
+
+def write_ocr_sidecar(plan: DownloadPlan, progress: ProgressCallback | None) -> None:
+    try:
+        result = download_from_plan(ocr_sidecar_plan(plan), progress=progress)
+    except (OSError, RuntimeError, ValueError, http.client.HTTPException) as error:
+        print(f"PDF was saved. Could not write the NB OCR sidecar: {error}", file=sys.stderr)
+        return
+    report_ocr_result(result)
+
+
 def main(*, version: str | None = None) -> int:
     if version is None:
         try:
@@ -392,10 +423,12 @@ def main(*, version: str | None = None) -> int:
             print(f"Selected manifest pages: {len(plan.selected_pages)}")
             print(f"Output format: {plan.request.output_format}")
             print(f"Output target: {plan.output_target}")
-            if nb_ocr:
+            if args.with_ocr:
+                print(f"NB OCR sidecar: {ocr_sidecar_plan(plan).output_target}")
+            if nb_ocr or args.with_ocr:
                 advertised_pages = sum(page.alto_url is not None for page in plan.selected_pages)
                 print(f"Pages with an NB OCR link: {advertised_pages}")
-            elif plan.request.use_cache and plan.request.cache_dir:
+            if not nb_ocr and plan.request.use_cache and plan.request.cache_dir:
                 print(f"Cache root: {plan.request.cache_dir / plan.resolved.item_id}")
             if plan.request.downloads_dir:
                 print(f"Downloads copy: {plan.request.downloads_dir / plan.output_target.name}")
@@ -416,15 +449,14 @@ def main(*, version: str | None = None) -> int:
                 f"{plan.request.image_dir or (plan.output_target if plan.request.output_format == 'images' else (plan.request.cache_dir / plan.resolved.item_id / 'pages' if plan.request.use_cache and plan.request.cache_dir else '[temporary directory]'))}"
             )
 
-        result = download_with_cookie_prompt(plan, progress=build_progress_callback(args))
+        progress = build_progress_callback(args)
+        result = download_with_cookie_prompt(plan, progress=progress)
         if not nb_ocr:
             for page in describe_selected_pages(plan.selected_pages):
                 print(f"Processed page {page['manifest_page']}: {page['label']}")
 
         if nb_ocr:
-            print(f"Wrote NB OCR text: {result.output_target}")
-            for page, reason in result.unavailable_ocr_pages.items():
-                print(f"Skipped NB OCR for reader page {page}: {reason}.", file=sys.stderr)
+            report_ocr_result(result)
         elif result.plan.request.output_format == "pdf":
             print(f"Wrote PDF: {result.output_target}")
         elif result.plan.request.output_format == "cbz":
@@ -456,6 +488,8 @@ def main(*, version: str | None = None) -> int:
                 "The PDF uses the available full-page images for those pages.",
                 file=sys.stderr,
             )
+        if args.with_ocr:
+            write_ocr_sidecar(result.plan, progress)
         return 0
     except KeyboardInterrupt:
         print("\nDownload cancelled.", file=sys.stderr)
