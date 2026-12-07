@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -16,8 +17,9 @@ import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, TypeVar
 
 
 ITEM_API_TEMPLATE = "https://api.nb.no/catalog/v1/items/{item_id}"
@@ -27,6 +29,9 @@ DEFAULT_RETRIES = 3
 DEFAULT_OCR_LANG = "nor"
 USER_AGENT = "nb-dl (+https://github.com/mrkolby/homebrew-nb-dl)"
 RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504}
+MAX_RETRY_DELAY = 60
+NETWORK_ERRORS = (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException)
+T = TypeVar("T")
 TEXT_FRAGMENT_LIMIT = 1000
 
 ITEM_ID_RE = re.compile(r"[0-9a-f]{32}", re.IGNORECASE)
@@ -170,17 +175,21 @@ class DownloadResult:
     unavailable_ocr_pages: dict[int, str] = field(default_factory=dict)
 
 
-def resolve_item(raw_item: str, timeout: int, quality: str, *, include_text_only: bool = False) -> ResolvedItem:
+def resolve_item(
+    raw_item: str, timeout: int, quality: str, *, include_text_only: bool = False, retries: int = DEFAULT_RETRIES,
+) -> ResolvedItem:
     item_id = extract_item_id(raw_item)
     if not item_id:
         raise ValueError("Open an item on nb.no and copy its reader URL, or supply its URN or 32-character item ID.")
 
-    item = fetch_json(ITEM_API_TEMPLATE.format(item_id=urllib.parse.quote(item_id, safe=":")), timeout=timeout)
+    item = fetch_json(
+        ITEM_API_TEMPLATE.format(item_id=urllib.parse.quote(item_id, safe=":")), timeout=timeout, retries=retries,
+    )
     manifest_url = item.get("_links", {}).get("presentation", {}).get("href")
     if not manifest_url:
         raise RuntimeError("Item metadata does not expose a presentation manifest.")
 
-    manifest = fetch_json(manifest_url, timeout=timeout)
+    manifest = fetch_json(manifest_url, timeout=timeout, retries=retries)
     pages = extract_pages(manifest, quality=quality, include_text_only=include_text_only)
     if not pages:
         if include_text_only:
@@ -203,14 +212,16 @@ def resolve_item(raw_item: str, timeout: int, quality: str, *, include_text_only
 def build_download_plan(request: DownloadRequest, *, match_search_text: bool = False) -> DownloadPlan:
     resolved = resolve_item(
         request.item, timeout=request.timeout, quality=request.quality,
-        include_text_only=request.output_format == "nb-ocr",
+        include_text_only=request.output_format == "nb-ocr", retries=request.retries,
     )
     search_text = None
     search_notes: tuple[str, ...] = ()
     if match_search_text and request.pages_spec is None and request.start_page == 1 and request.end_page is None:
         search_text = extract_search_text(request.item)
     if search_text is not None:
-        matches, search_notes = search_reader_pages(resolved, search_text, timeout=request.timeout)
+        matches, search_notes = search_reader_pages(
+            resolved, search_text, timeout=request.timeout, retries=request.retries,
+        )
         selected_pages = matches[:request.max_pages]
     else:
         selected_pages = select_pages_for_request(
@@ -249,12 +260,14 @@ def extract_search_text(raw_value: str) -> str | None:
     return next(iter(values), None)
 
 
-def search_reader_pages(item: ResolvedItem, search_text: str, timeout: int) -> tuple[list[PageImage], tuple[str, ...]]:
+def search_reader_pages(
+    item: ResolvedItem, search_text: str, timeout: int, *, retries: int = DEFAULT_RETRIES,
+) -> tuple[list[PageImage], tuple[str, ...]]:
     identifier = urllib.parse.quote(item.item_id, safe=":")
     query = urllib.parse.urlencode({"q": search_text, "fragments": TEXT_FRAGMENT_LIMIT, "fragSize": 20})
     url = ITEM_API_TEMPLATE.format(item_id=identifier) + f"/contentfragments?{query}"
     try:
-        fragments = fetch_json(url, timeout=timeout).get("contentFragments", [])
+        fragments = fetch_json(url, timeout=timeout, retries=retries).get("contentFragments", [])
     except urllib.error.HTTPError as error:
         error.close()
         raise RuntimeError(f"NB text search returned HTTP {error.code}. No pages were downloaded.") from error
@@ -627,7 +640,9 @@ def download_nb_ocr(plan: DownloadPlan, progress: ProgressCallback | None) -> Do
             for current, page in enumerate(plan.selected_pages, 1):
                 page_info = {"current": current, "total": len(plan.selected_pages), "reader_page": page.reader_page}
                 emit_progress(progress, "ocr_page_start", page_info)
-                text, reason = fetch_page_ocr(page.alto_url, timeout=plan.request.timeout)
+                text, reason = fetch_page_ocr(
+                    page.alto_url, timeout=plan.request.timeout, retries=plan.request.retries,
+                )
                 if reason is not None:
                     unavailable[page.reader_page] = reason
                     append_json_log(log_file, "ocr_page_unavailable", {**page_info, "reason": reason})
@@ -653,13 +668,17 @@ def download_nb_ocr(plan: DownloadPlan, progress: ProgressCallback | None) -> Do
     )
 
 
-def fetch_page_ocr(url: str | None, timeout: int) -> tuple[str, str | None]:
+def fetch_page_ocr(url: str | None, timeout: int, *, retries: int = DEFAULT_RETRIES) -> tuple[str, str | None]:
     if url is None:
         return "", "no ALTO link in the manifest"
     request = urllib.request.Request(url, headers=request_headers(accept="application/alto+xml, application/xml"))
-    try:
+
+    def read_alto() -> ET.Element:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            root = ET.parse(response).getroot()
+            return ET.parse(response).getroot()
+
+    try:
+        root = request_with_retries(read_alto, retries)
     except urllib.error.HTTPError as error:
         error.close()
         if error.code in {401, 403, 404, 410}:
@@ -920,19 +939,58 @@ def pdf_metadata_for_plan(plan: DownloadPlan) -> dict[str, str]:
     return metadata
 
 
-def fetch_json(url: str, timeout: int) -> dict[str, Any]:
+def retry_after_delay(value: str | None) -> float | None:
+    if not value:
+        return None
+    value = value.strip()
+    if value.isascii() and value.isdecimal():
+        return float(value)
+    try:
+        instant = parsedate_to_datetime(value)
+        if instant.tzinfo is None:
+            instant = instant.replace(tzinfo=timezone.utc)
+        return max(0.0, (instant - datetime.now(timezone.utc)).total_seconds())
+    except (ValueError, OverflowError):
+        return None
+
+
+def request_with_retries(operation: Callable[[], T], retries: int) -> T:
+    delay = 1
+    for _ in range(retries):
+        try:
+            return operation()
+        except urllib.error.HTTPError as error:
+            if error.code not in RETRYABLE_STATUS_CODES:
+                raise
+            retry_after = retry_after_delay(error.headers.get("Retry-After") if error.headers else None)
+            if retry_after is not None and retry_after > MAX_RETRY_DELAY:
+                # Fail instead of sending another request before the server's requested time.
+                raise
+            error.close()
+        except NETWORK_ERRORS:
+            retry_after = None
+        time.sleep(max(delay, retry_after or 0))
+        delay = min(MAX_RETRY_DELAY, delay * 2)
+    return operation()
+
+
+def fetch_json(url: str, timeout: int, *, retries: int = DEFAULT_RETRIES) -> dict[str, Any]:
     request = urllib.request.Request(
         url,
         headers=request_headers(accept="application/json, application/ld+json;q=0.9, */*;q=0.8"),
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        try:
-            body = json.load(response)
-        except (UnicodeError, json.JSONDecodeError) as error:
-            raise RuntimeError("NB returned an unreadable response for item metadata or the page manifest.") from error
-        if not isinstance(body, dict):
-            raise RuntimeError("NB returned unexpected item metadata or page manifest data.")
-        return body
+
+    def read_json() -> dict[str, Any]:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            try:
+                body = json.load(response)
+            except (UnicodeError, json.JSONDecodeError) as error:
+                raise RuntimeError("NB returned an unreadable response for item metadata or the page manifest.") from error
+            if not isinstance(body, dict):
+                raise RuntimeError("NB returned unexpected item metadata or page manifest data.")
+            return body
+
+    return request_with_retries(read_json, retries)
 
 
 def request_headers(
@@ -992,30 +1050,29 @@ def download_binary(
     if nb_cookie and is_nb_https_url(url):
         request.add_unredirected_header("Cookie", nb_cookie)
         open_url = urllib.request.build_opener(ImageCookieRedirectHandler()).open
-    attempts = retries + 1
-    for attempt in range(1, attempts + 1):
-        try:
-            with tempfile.TemporaryDirectory(prefix=".nb-page-", dir=target.parent) as staging_dir:
-                staged = Path(staging_dir) / target.name
-                with open_url(request, timeout=timeout) as response, staged.open("wb") as fh:
-                    shutil.copyfileobj(response, fh)
-                if not is_valid_jpeg(staged):
-                    raise ImageCandidateError("The image server did not return a complete JPEG.")
-                staged.replace(target)
-            return
-        except urllib.error.HTTPError as error:
-            error.close()
-            if error.code not in RETRYABLE_STATUS_CODES or attempt >= attempts:
-                message = f"Image server returned HTTP {error.code}."
-                if error.code in {401, 403} and is_nb_https_url(error.url):
-                    raise ImageAccessError(message) from error
-                if error.code in {403, 404, 410}:
-                    raise ImageCandidateError(message) from error
-                raise RuntimeError(message) from error
-        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as error:
-            if attempt >= attempts:
-                reason = error.reason if isinstance(error, urllib.error.URLError) else error
-                raise RuntimeError(f"Image download failed: {reason}. Check your connection and try again.") from error
+
+    def download_image() -> None:
+        with tempfile.TemporaryDirectory(prefix=".nb-page-", dir=target.parent) as staging_dir:
+            staged = Path(staging_dir) / target.name
+            with open_url(request, timeout=timeout) as response, staged.open("wb") as fh:
+                shutil.copyfileobj(response, fh)
+            if not is_valid_jpeg(staged):
+                raise ImageCandidateError("The image server did not return a complete JPEG.")
+            staged.replace(target)
+
+    try:
+        request_with_retries(download_image, retries)
+    except urllib.error.HTTPError as error:
+        error.close()
+        message = f"Image server returned HTTP {error.code}."
+        if error.code in {401, 403} and is_nb_https_url(error.url):
+            raise ImageAccessError(message) from error
+        if error.code in {403, 404, 410}:
+            raise ImageCandidateError(message) from error
+        raise RuntimeError(message) from error
+    except NETWORK_ERRORS as error:
+        reason = error.reason if isinstance(error, urllib.error.URLError) else error
+        raise RuntimeError(f"Image download failed: {reason}. Check your connection and try again.") from error
 
 
 def download_page_image(

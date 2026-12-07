@@ -208,7 +208,7 @@ kan du kjøre `tail -f ~/Library/Logs/nb-dl/nb-dl.jsonl`.
 | Valg | Virkning |
 | --- | --- |
 | `--timeout SEKUNDER` | Tidsgrense for en HTTP-forespørsel. Standard er 60 sekunder. |
-| `--retries N` | Antall nye forsøk per bildeadresse ved midlertidige feil. Standard er 3. |
+| `--retries N` | Antall nye forsøk per nettforespørsel ved midlertidige feil. Standard er 3. Ventetiden øker mellom forsøk, med en grense på 60 sekunder per forsøk. Ved lengre `Retry-After` avslutter kommandoen forespørselen slik at den kan prøves igjen senere. |
 | `--nb-cookie COOKIE` | Bruk en oppgitt cookie. Den skjulte prompten eller `NB_COOKIE` unngår å legge verdien i kommandolinjen. |
 | `--progress MODUS` | `auto` (standard) og `plain` viser tekst på standardfeil. `json` skriver fremdrift som JSONL. `none` slår av fremdrift. Sammendrag og feilmeldinger vises separat. |
 | `-q`, `--quiet` | Skjul fremdrift. Sluttsammendrag og feil vises fortsatt. |

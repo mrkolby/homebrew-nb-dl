@@ -48,7 +48,7 @@ class ReferenceTests(unittest.TestCase):
         ):
             self.assertEqual(core.resolve_item(reference, timeout=9, quality="highest").item_id, ITEM_ID)
         self.assertEqual(fetch.call_args_list[0].args, (core.ITEM_API_TEMPLATE.format(item_id=urn),))
-        self.assertEqual(fetch.call_args_list[0].kwargs, {"timeout": 9})
+        self.assertEqual(fetch.call_args_list[0].kwargs, {"timeout": 9, "retries": core.DEFAULT_RETRIES})
 
     def test_malformed_or_conflicting_page_param_is_not_the_whole_item(self):
         for query in ["page=", "page=-1", "page=two", "page=0&page=1"]:

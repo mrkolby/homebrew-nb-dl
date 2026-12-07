@@ -194,7 +194,7 @@ def parse_args(*, version: str | None = None) -> argparse.Namespace:
         "--retries",
         type=int,
         default=DEFAULT_RETRIES,
-        help=f"Retries per image URL for transient HTTP failures. Default: {DEFAULT_RETRIES}",
+        help=f"Retries per request for transient failures. Backoff respects Retry-After. Default: {DEFAULT_RETRIES}",
     )
     network.add_argument(
         "--nb-cookie",
@@ -460,6 +460,7 @@ def run_item(args: argparse.Namespace) -> int:
         if args.list_pages:
             item = resolve_item(
                 request.item, timeout=request.timeout, quality=request.quality, include_text_only=nb_ocr,
+                retries=request.retries,
             )
             print(f"Item: {item.title}")
             print(f"ID: {item.item_id}")
